@@ -93,37 +93,24 @@ environment variable, and runs the Vitest-based `@angular/build:unit-test`
 runner with `--browsers=chromeheadless --watch=false` by default
 (override with `test_args`).
 
-Because GitHub masks raw secret values to `''` when they cross job /
-reusable-workflow boundaries, the calling workflow encrypts the npm automation
-token with the `encrypt-value` action and passes the ciphertext in. This
-workflow decrypts it just before publishing.
+Publishing uses [npm trusted publishing (OIDC)](https://docs.npmjs.com/trusted-publishers)
+— no npm token or secret is needed. The npm CLI detects the OIDC environment
+automatically, and npm generates provenance attestations automatically. The
+calling job must grant `id-token: write`. On npmjs.com configure the trusted
+publisher with the **calling** workflow filename (e.g.
+`build-test-pack-publish.yml`), not the reusable workflow.
 
 #### Usage
 
 ```yaml
 jobs:
-  encrypt:
-    runs-on: ubuntu-latest
-    outputs:
-      encrypted_npm_token: ${{ steps.encrypt.outputs.encrypted }}
-    steps:
-      - id: encrypt
-        uses: wertzui/Actions/.github/actions/encrypt-value@main
-        with:
-          value: ${{ secrets.NPM_TOKEN }}
-          key: ${{ secrets.ENCRYPTION_KEY }}
-
   release:
-    needs: encrypt
     permissions:
       contents: write   # push git tags and create GitHub releases
-      id-token: write   # only needed when provenance is enabled
+      id-token: write   # required for npm trusted publishing (OIDC)
     uses: wertzui/Actions/.github/workflows/npm-build.yaml@main
     with:
       workspace_package_json: src/HAL/HAL.Client.Angular/package.json
-      encrypted_npm_token: ${{ needs.encrypt.outputs.encrypted_npm_token }}
-    secrets:
-      encryption_key: ${{ secrets.ENCRYPTION_KEY }}
 ```
 
 #### Inputs
@@ -142,22 +129,18 @@ jobs:
 | `base` | ❌ | `main` | Git ref to compare versions against for the version-bump check |
 | `registry` | ❌ | `https://registry.npmjs.org` | npm registry URL to publish to |
 | `access` | ❌ | `public` | npm access level for the published package (`public` or `restricted`) |
-| `provenance` | ❌ | `false` | When `true`, publishes with npm provenance (requires `id-token: write`) |
 | `release_tag` | ❌ | `release-<short-sha>` | Combined GitHub release tag. Defaults to a commit-based value shared with `nuget-build` so both converge on one release |
 | `release_name` | ❌ | `Release <short-sha>` | Combined GitHub release name; defaults to a commit-based value shared with `nuget-build` |
-| `encrypted_npm_token` | ❌ | *(none)* | AES-256-GCM encrypted npm auth token produced by the `encrypt-value` action |
 
+> **Trusted publishing:** no npm token or secret is needed. npm uses OIDC to
+> issue a short-lived credential automatically. Provenance attestations are
+> also generated automatically. The calling job must have `id-token: write`.
+>
 > **Shared release:** the release tag/name default to a commit-based value
 > (`release-<short-sha>`) that is identical to `nuget-build`'s. When both
 > workflows run for the same commit they publish to **one** shared GitHub
 > release, each appending its own packages (the release notes and assets are
 > merged, not overwritten).
-
-#### Secrets
-
-| Secret | Required | Description |
-| ------ | -------- | ----------- |
-| `encryption_key` | ❌ | Passphrase used to decrypt `encrypted_npm_token` (must match the one used to encrypt) |
 
 ---
 
@@ -376,8 +359,10 @@ run [`install-node-version`](#install-node-version) first.
 ### `publish-npm-package`
 
 Packs and publishes every non-private `package.json` found under `dist_dir`
-(the built output) using the supplied auth token. When the token is empty, the
-packages are only packed (useful for dry runs). Outputs the packed `.tgz` tarball
+(the built output) using [npm trusted publishing (OIDC)](https://docs.npmjs.com/trusted-publishers).
+No npm token is needed — the npm CLI detects the OIDC environment automatically,
+and npm generates provenance attestations automatically on GitHub Actions.
+The calling job must have `id-token: write`. Outputs the packed `.tgz` tarball
 paths for use in a subsequent GitHub release step.
 
 #### Usage
@@ -387,8 +372,7 @@ paths for use in a subsequent GitHub release step.
   id: publish
   with:
     dist_dir: src/HAL/HAL.Client.Angular/dist
-    npm_token: ${{ steps.decrypt.outputs.decrypted }}
-    access: public
+    # No npm token needed — uses OIDC trusted publishing
 ```
 
 #### Inputs
@@ -396,10 +380,8 @@ paths for use in a subsequent GitHub release step.
 | Input | Required | Default | Description |
 | ----- | -------- | ------- | ----------- |
 | `dist_dir` | ✅ | — | Build output directory; every non-private `package.json` underneath is packed and published |
-| `npm_token` | ❌ | *(none)* | npm auth token; when empty, the packages are only packed, not published |
 | `registry` | ❌ | `https://registry.npmjs.org` | npm registry URL to publish to |
 | `access` | ❌ | `public` | npm access level (`public` or `restricted`) |
-| `provenance` | ❌ | `false` | When `true`, publishes with npm provenance |
 
 #### Outputs
 

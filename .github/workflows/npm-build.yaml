@@ -100,11 +100,6 @@ on:
         required: false
         default: 'public'
         type: string
-      provenance:
-        description: 'When true, publishes with npm provenance (requires id-token: write permission on the caller job).'
-        required: false
-        default: false
-        type: boolean
       release_tag:
         description: 'Combined GitHub release tag. Defaults to a commit-based value so the npm and NuGet build workflows share one release when both run for the same commit. Override to change the scheme.'
         required: false
@@ -115,21 +110,15 @@ on:
         required: false
         default: ''
         type: string
-      encrypted_npm_token:
-        description: 'AES-256-GCM encrypted npm auth token (Base64) produced by the encrypt-value action in the calling workflow.'
-        required: false
-        default: ''
-        type: string
-    secrets:
-      encryption_key:
-        description: 'Passphrase used to decrypt encrypted_npm_token (must match the one used to encrypt).'
-        required: false
+    # No npm token or secret is needed — publishing uses npm trusted publishing (OIDC).
+    # The calling job must grant id-token: write permission.
 
 jobs:
   build-test-pack-publish:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write   # Required for npm trusted publishing (OIDC)
 
     steps:
       - name: Checkout
@@ -236,24 +225,14 @@ jobs:
           release_tag: ${{ steps.release-meta.outputs.tag }}
           release_name: ${{ steps.release-meta.outputs.name }}
 
-      - name: Decrypt npm token
-        id: decrypt
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-        uses: wertzui/Actions/.github/actions/decrypt-value@main
-        with:
-          encrypted: ${{ inputs.encrypted_npm_token }}
-          key: ${{ secrets.encryption_key }}
-
       - name: Publish packages to npm
         id: publish
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: wertzui/Actions/.github/actions/publish-npm-package@main
         with:
           dist_dir: ${{ steps.workspace.outputs.dist_dir }}
-          npm_token: ${{ steps.decrypt.outputs.decrypted }}
           registry: ${{ inputs.registry }}
           access: ${{ inputs.access }}
-          provenance: ${{ inputs.provenance }}
 
       - name: Create GitHub release and upload package tarballs
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
