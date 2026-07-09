@@ -1,0 +1,69 @@
+name: 'Check npm version bumps'
+description: 'Uses the node-version CLI (node-version-reader) to verify that every publishable (non-private) package whose files changed since a base git ref has had its version bumped. Fails the step and writes a summary if any bump is required. Requires node-version on PATH (see the install-node-version action).'
+
+inputs:
+  workspace_dir:
+    description: 'Directory to scan for package.json files (node_modules/.git/dist/build/out/coverage are skipped).'
+    required: true
+  base:
+    description: 'Git ref (tag, branch, or SHA) to compare the versions against.'
+    required: true
+  filter:
+    description: 'node-version --filter expression used to select which packages to check. Defaults to non-private packages.'
+    required: false
+    default: 'private=^(?!true)'
+
+runs:
+  using: composite
+  steps:
+    - name: Check version bumps
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+
+        $workspaceDir = '${{ inputs.workspace_dir }}'
+        $base         = '${{ inputs.base }}'
+        $filter       = '${{ inputs.filter }}'
+
+        Write-Host "🔎 Checking version bumps against '$base' (filter: $filter)..."
+
+        # node-version check discovers every publishable package under the directory,
+        # builds a dependency graph, determines which are affected by changes since
+        # <base>, and reports whether each affected package was version-bumped.
+        $raw = node-version check --input $workspaceDir --base $base --filter $filter --output json 2>&1
+        $exit = $LASTEXITCODE
+
+        $results = @()
+        try { $results = @($raw | ConvertFrom-Json) } catch {
+          $raw | ForEach-Object { Write-Host $_ }
+          if ($exit -eq 2) { throw "❌ 'node-version check' usage/argument error (exit 2)." }
+          throw "❌ Could not parse 'node-version check' output."
+        }
+
+        $rows   = New-Object System.Collections.Generic.List[string]
+        $failed = $false
+        foreach ($r in $results) {
+          switch ($r.status) {
+            'Ok'           { $badge = '✅ ok' }
+            'NewProject'   { $badge = '✅ new package' }
+            'BumpRequired' { $badge = '❌ needs bump'; $failed = $true;
+                             Write-Host "::error::Package '$($r.name)' still has version $($r.headVersion) (unchanged since '$base'). Bump it before publishing." }
+            default        { $badge = $r.status }
+          }
+          Write-Host "   • $($r.name) : $($r.baseVersion) → $($r.headVersion) [$($r.status)]"
+          $baseCol = if ($r.baseVersion) { $r.baseVersion } else { '*(new)*' }
+          $rows.Add("| $($r.name) | $baseCol | $($r.headVersion) | $badge |")
+        }
+
+        $title = if ($failed) { '## ❌ Version bump required before publish' } else { '## ✅ Version bump check passed' }
+        $title                                                     >> $env:GITHUB_STEP_SUMMARY
+        ""                                                         >> $env:GITHUB_STEP_SUMMARY
+        "| Package | Base version | Current version | Status |"   >> $env:GITHUB_STEP_SUMMARY
+        "|---------|--------------|-----------------|--------|"   >> $env:GITHUB_STEP_SUMMARY
+        $rows | ForEach-Object { $_ >> $env:GITHUB_STEP_SUMMARY }
+
+        if ($failed -or $exit -eq 1) {
+          Write-Host "::error::One or more npm packages require a version bump before publishing."
+          exit 1
+        }
+        Write-Host "✅ All affected package versions are correctly bumped."

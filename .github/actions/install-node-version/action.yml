@@ -1,0 +1,27 @@
+name: 'Install node-version'
+description: 'Makes the node-version CLI (from the node-version-reader npm package) available on PATH by installing it globally from the npm registry.'
+
+inputs:
+  version:
+    description: 'The version to install from the npm registry. Leave empty for the latest release.'
+    required: false
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - name: Install node-version-reader from npm
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+
+        $version = '${{ inputs.version }}'
+        $spec    = if ($version) { "node-version-reader@$version" } else { 'node-version-reader' }
+        $label   = if ($version) { "v$version" } else { 'latest' }
+
+        Write-Host "📦 Installing node-version-reader ($label) globally from npm..."
+        npm install --global $spec
+        if ($LASTEXITCODE -ne 0) {
+          throw "❌ Failed to install $spec from the npm registry."
+        }
+        Write-Host "✅ node-version is ready."

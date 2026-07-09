@@ -1,0 +1,268 @@
+name: npm Build, Test, Pack and Publish to npm
+
+# Reusable workflow for building and publishing an Angular library (or any npm
+# package) to the npm registry. It mirrors nuget-build.yml.
+#
+# The calling workflow encrypts the npm automation token with the encrypt-value
+# action and passes the ciphertext in. This reusable workflow decrypts it just
+# before publishing. Encrypting the token is necessary because GitHub masks raw
+# secret values to '' when they cross job / reusable-workflow boundaries.
+#
+#   jobs:
+#     encrypt:
+#       runs-on: ubuntu-latest
+#       outputs:
+#         encrypted_npm_token: ${{ steps.encrypt.outputs.encrypted }}
+#       steps:
+#         - id: encrypt
+#           uses: wertzui/Actions/.github/actions/encrypt-value@main
+#           with:
+#             value: ${{ secrets.NPM_TOKEN }}
+#             key: ${{ secrets.ENCRYPTION_KEY }}
+#
+#     release:
+#       needs: encrypt
+#       permissions:
+#         contents: write
+#         id-token: write   # only needed when provenance is enabled
+#       uses: wertzui/Actions/.github/workflows/npm-build.yaml@main
+#       with:
+#         workspace_package_json: src/HAL/HAL.Client.Angular/package.json
+#         encrypted_npm_token: ${{ needs.encrypt.outputs.encrypted_npm_token }}
+#       secrets:
+#         encryption_key: ${{ secrets.ENCRYPTION_KEY }}
+#
+# All publishable packages are discovered automatically with node-version, which
+# scans the workspace directory for non-private package.json files (skipping
+# node_modules/.git/dist/build/out/coverage). They are then built, tested,
+# version-checked, packed and published — analogous to how nuget-build.yml
+# processes every .csproj in a solution.
+
+on:
+  workflow_call:
+    inputs:
+      workspace_package_json:
+        description: 'Path to the workspace package.json. Publishable packages are discovered by scanning this directory with node-version (non-private package.json files).'
+        required: true
+        type: string
+      dist_subdir:
+        description: 'Subdirectory (relative to the workspace) containing the built package output(s) to publish. Every non-private package.json underneath is packed and published.'
+        required: false
+        default: 'dist'
+        type: string
+      package_filter:
+        description: 'node-version --filter expression selecting which packages to version-check and read. Defaults to non-private packages.'
+        required: false
+        default: 'private=^(?!true)'
+        type: string
+      node_version:
+        description: 'Node.js version to set up.'
+        required: false
+        default: 'latest'
+        type: string
+      build_command:
+        description: 'npm script (via "npm run") used to build the library.'
+        required: false
+        default: 'build'
+        type: string
+      build_args:
+        description: 'Extra arguments passed to the build command (after "--"), e.g. "--configuration production".'
+        required: false
+        default: '--configuration production'
+        type: string
+      test_command:
+        description: 'npm script (via "npm run") used to run tests. Leave empty to skip testing.'
+        required: false
+        default: ''
+        type: string
+      test_args:
+        description: 'Extra arguments passed to the test command (after "--"). Defaults to a single (non-watch) Vitest run in headless Chrome.'
+        required: false
+        default: '--browsers=chromeheadless --watch=false'
+        type: string
+      tool_version:
+        description: 'Version of node-version-reader to install from npm (provides the node-version CLI used for version checks). Leave empty for the latest release.'
+        required: false
+        default: ''
+        type: string
+      base:
+        description: 'Git ref (tag, branch, or SHA) to compare versions against for the version-bump check.'
+        required: false
+        default: 'main'
+        type: string
+      registry:
+        description: 'npm registry URL to publish to.'
+        required: false
+        default: 'https://registry.npmjs.org'
+        type: string
+      access:
+        description: 'npm access level for the published package (public or restricted).'
+        required: false
+        default: 'public'
+        type: string
+      provenance:
+        description: 'When true, publishes with npm provenance (requires id-token: write permission on the caller job).'
+        required: false
+        default: false
+        type: boolean
+      release_tag:
+        description: 'Combined GitHub release tag. Defaults to a commit-based value so the npm and NuGet build workflows share one release when both run for the same commit. Override to change the scheme.'
+        required: false
+        default: ''
+        type: string
+      release_name:
+        description: 'Combined GitHub release name. Defaults to a commit-based value shared with the NuGet build workflow.'
+        required: false
+        default: ''
+        type: string
+      encrypted_npm_token:
+        description: 'AES-256-GCM encrypted npm auth token (Base64) produced by the encrypt-value action in the calling workflow.'
+        required: false
+        default: ''
+        type: string
+    secrets:
+      encryption_key:
+        description: 'Passphrase used to decrypt encrypted_npm_token (must match the one used to encrypt).'
+        required: false
+
+jobs:
+  build-test-pack-publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Resolve workspace directory
+        id: workspace
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pkg = '${{ inputs.workspace_package_json }}'
+          if (-not (Test-Path $pkg)) {
+            throw "❌ Workspace package.json not found at '$pkg'."
+          }
+          $dir     = Split-Path -Parent (Resolve-Path $pkg).Path
+          $distDir = Join-Path $dir '${{ inputs.dist_subdir }}'
+          Write-Host "📁 Workspace directory: $dir"
+          Write-Host "📁 Dist directory     : $distDir"
+          "dir=$dir"          >> $env:GITHUB_OUTPUT
+          "dist_dir=$distDir" >> $env:GITHUB_OUTPUT
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node_version }}
+          registry-url: ${{ inputs.registry }}
+
+      - name: Setup headless Chrome
+        if: ${{ inputs.test_command != '' }}
+        id: setup-chrome
+        uses: browser-actions/setup-chrome@v1
+        with:
+          install-dependencies: true
+
+      - name: Install dependencies
+        shell: pwsh
+        working-directory: ${{ steps.workspace.outputs.dir }}
+        run: npm ci
+
+      - name: Install node-version
+        uses: wertzui/Actions/.github/actions/install-node-version@main
+        with:
+          version: ${{ inputs.tool_version }}
+
+      - name: Build
+        shell: pwsh
+        working-directory: ${{ steps.workspace.outputs.dir }}
+        run: |
+          $extraArgs = '${{ inputs.build_args }}'
+          if ($extraArgs) {
+            npm run '${{ inputs.build_command }}' -- $extraArgs.Split(' ')
+          } else {
+            npm run '${{ inputs.build_command }}'
+          }
+
+      - name: Test
+        if: ${{ inputs.test_command != '' }}
+        shell: pwsh
+        working-directory: ${{ steps.workspace.outputs.dir }}
+        env:
+          # Vitest browser mode (via @vitest/browser-webdriverio) launches Chrome;
+          # expose the Chrome installed above so it is discovered on CI.
+          CHROME_BIN: ${{ steps.setup-chrome.outputs.chrome-path }}
+        run: |
+          $extraArgs = '${{ inputs.test_args }}'
+          if ($extraArgs) {
+            npm run '${{ inputs.test_command }}' -- $extraArgs.Split(' ')
+          } else {
+            npm run '${{ inputs.test_command }}'
+          }
+
+      - name: Check version bumps against previous release
+        uses: wertzui/Actions/.github/actions/check-npm-version@main
+        with:
+          workspace_dir: ${{ steps.workspace.outputs.dir }}
+          base: ${{ inputs.base }}
+          filter: ${{ inputs.package_filter }}
+
+      - name: Resolve shared release identity
+        id: release-meta
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # A commit-based tag/name so the npm and NuGet build workflows converge on
+          # ONE GitHub release when both run for the same commit.
+          $shortSha = '${{ github.sha }}'.Substring(0, 7)
+          $tag  = '${{ inputs.release_tag }}';  if (-not $tag)  { $tag  = "release-$shortSha" }
+          $name = '${{ inputs.release_name }}'; if (-not $name) { $name = "Release $shortSha" }
+          "tag=$tag"   >> $env:GITHUB_OUTPUT
+          "name=$name" >> $env:GITHUB_OUTPUT
+
+      - name: Read version metadata
+        id: read-versions
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: wertzui/Actions/.github/actions/read-npm-version@main
+        with:
+          workspace_dir: ${{ steps.workspace.outputs.dir }}
+          filter: ${{ inputs.package_filter }}
+          create_tags: 'true'
+          release_tag: ${{ steps.release-meta.outputs.tag }}
+          release_name: ${{ steps.release-meta.outputs.name }}
+
+      - name: Decrypt npm token
+        id: decrypt
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: wertzui/Actions/.github/actions/decrypt-value@main
+        with:
+          encrypted: ${{ inputs.encrypted_npm_token }}
+          key: ${{ secrets.encryption_key }}
+
+      - name: Publish packages to npm
+        id: publish
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: wertzui/Actions/.github/actions/publish-npm-package@main
+        with:
+          dist_dir: ${{ steps.workspace.outputs.dist_dir }}
+          npm_token: ${{ steps.decrypt.outputs.decrypted }}
+          registry: ${{ inputs.registry }}
+          access: ${{ inputs.access }}
+          provenance: ${{ inputs.provenance }}
+
+      - name: Create GitHub release and upload package tarballs
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.read-versions.outputs.release_tag }}
+          name: ${{ steps.read-versions.outputs.release_name }}
+          body: ${{ steps.read-versions.outputs.release_body }}
+          # Append (don't overwrite) so a sibling workflow (e.g. nuget-build) building
+          # the same commit can add its own packages to the same shared release.
+          append_body: true
+          files: ${{ steps.publish.outputs.package_files }}

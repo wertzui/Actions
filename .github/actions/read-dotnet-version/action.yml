@@ -13,6 +13,14 @@ inputs:
     description: 'When true, git-tags the current commit with each package version and the combined release tag.'
     required: false
     default: 'false'
+  release_tag:
+    description: 'Override for the combined release tag. Leave empty to derive it from the package versions. Set this (e.g. to a commit-based value) so multiple workflows building the same commit share one GitHub release.'
+    required: false
+    default: ''
+  release_name:
+    description: 'Override for the combined release name. Leave empty to derive it from the package versions.'
+    required: false
+    default: ''
 
 outputs:
   json:
@@ -71,11 +79,22 @@ runs:
         }
 
         $summaryParts  = @($pairs | ForEach-Object { "$($_.Name) $($_.Version)" })
-        $releaseName   = "Release: " + ($summaryParts -join ', ')
-        $releaseTagRaw = "release-" + (($pairs | ForEach-Object { "$($_.Name)-v$($_.Version)" }) -join '__')
-        $releaseTag    = ($releaseTagRaw -replace '[^0-9A-Za-z._/-]', '-')
-        if ($releaseTag.Length -gt 200) {
-          $releaseTag = "release-${{ github.run_number }}-${{ github.sha }}"
+
+        # Release tag/name: use the caller-provided overrides when set (so several
+        # workflows building the same commit converge on one GitHub release),
+        # otherwise derive them from the package versions.
+        $releaseName = '${{ inputs.release_name }}'
+        if (-not $releaseName) {
+          $releaseName = "Release: " + ($summaryParts -join ', ')
+        }
+
+        $releaseTag = '${{ inputs.release_tag }}'
+        if (-not $releaseTag) {
+          $releaseTagRaw = "release-" + (($pairs | ForEach-Object { "$($_.Name)-v$($_.Version)" }) -join '__')
+          $releaseTag    = ($releaseTagRaw -replace '[^0-9A-Za-z._/-]', '-')
+          if ($releaseTag.Length -gt 200) {
+            $releaseTag = "release-${{ github.run_number }}-${{ github.sha }}"
+          }
         }
 
         Write-Host "🏷️  Release tag : $releaseTag"
@@ -126,12 +145,19 @@ runs:
           git push origin "$tag"
         }
 
-        $releaseTag    = '${{ steps.read.outputs.release_tag }}'
-        $releaseExists = git tag -l "$releaseTag"
-        if (-not $releaseExists) {
+        # The combined release tag can be a commit-based value shared with sibling
+        # workflows (e.g. npm-build) building the same commit. Consult the remote so
+        # a tag already pushed by a concurrent run is detected, and treat a losing
+        # push race as non-fatal.
+        $releaseTag = '${{ steps.read.outputs.release_tag }}'
+        $remoteTag  = git ls-remote --tags origin "refs/tags/$releaseTag"
+        if ([string]::IsNullOrWhiteSpace($remoteTag) -and -not (git tag -l "$releaseTag")) {
           Write-Host "🚀 Creating release tag: $releaseTag"
           git tag -a "$releaseTag" -m '${{ steps.read.outputs.release_name }}'
-          git push origin "$releaseTag"
+          git push origin "$releaseTag" 2>&1 | ForEach-Object { Write-Host $_ }
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "⚠️  Push of '$releaseTag' failed (likely created by a concurrent workflow) — continuing."
+          }
         } else {
           Write-Host "⏭️  Release tag already exists, skipping: $releaseTag"
         }

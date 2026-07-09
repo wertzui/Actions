@@ -1,0 +1,170 @@
+name: 'Read npm package versions'
+description: 'Discovers all publishable (non-private) packages under a directory using the node-version CLI (node-version-reader) and outputs structured metadata ready for use in git tags and GitHub releases. Requires node-version to be on PATH (see the install-node-version action).'
+
+inputs:
+  workspace_dir:
+    description: 'Directory to scan for package.json files (defaults recursively; node_modules/.git/dist/build/out/coverage are skipped).'
+    required: true
+  filter:
+    description: 'node-version --filter expression used to select which packages to read. Defaults to non-private packages.'
+    required: false
+    default: 'private=^(?!true)'
+  create_tags:
+    description: 'When true, git-tags the current commit with each package version and the combined release tag.'
+    required: false
+    default: 'false'
+  release_tag:
+    description: 'Override for the combined release tag. Leave empty to derive it from the package versions. Set this (e.g. to a commit-based value) so multiple workflows building the same commit share one GitHub release.'
+    required: false
+    default: ''
+  release_name:
+    description: 'Override for the combined release name. Leave empty to derive it from the package versions.'
+    required: false
+    default: ''
+
+outputs:
+  json:
+    description: 'JSON array of { Name, Version } objects for all matched projects.'
+    value: ${{ steps.read.outputs.json }}
+  tags:
+    description: 'Newline-separated list of package tags in "Name-vVersion" format.'
+    value: ${{ steps.read.outputs.tags }}
+  release_tag:
+    description: 'Combined release tag string, e.g. "release-my-package-v1.2.3".'
+    value: ${{ steps.read.outputs.release_tag }}
+  release_name:
+    description: 'Human-readable release name, e.g. "Release: @scope/my-package 1.2.3".'
+    value: ${{ steps.read.outputs.release_name }}
+  release_body:
+    description: 'Markdown-formatted release body listing all packages and their versions.'
+    value: ${{ steps.read.outputs.release_body }}
+
+runs:
+  using: composite
+  steps:
+    - name: Read versions
+      id: read
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+
+        $workspaceDir = '${{ inputs.workspace_dir }}'
+        $filter       = '${{ inputs.filter }}'
+
+        Write-Host "📖 Reading version metadata via node-version (filter: $filter)..."
+
+        # node-version discovers every publishable (non-private) package under the
+        # directory itself (node_modules/.git/dist/build/out/coverage are skipped).
+        $raw = node-version read --input $workspaceDir --filter $filter --output json 2>&1
+        if ($LASTEXITCODE -ne 0) {
+          $raw | ForEach-Object { Write-Host $_ }
+          throw "❌ 'node-version read' failed for '$workspaceDir'."
+        }
+
+        $pairs = New-Object System.Collections.Generic.List[object]
+        foreach ($entry in @($raw | ConvertFrom-Json)) {
+          if ([string]::IsNullOrWhiteSpace($entry.name) -or [string]::IsNullOrWhiteSpace($entry.version)) {
+            throw "❌ node-version returned an entry without a name/version."
+          }
+          Write-Host "   • $($entry.name) → $($entry.version)"
+          $pairs.Add([PSCustomObject]@{ Name = $entry.name; Version = $entry.version })
+        }
+
+        if ($pairs.Count -eq 0) {
+          throw "❌ No publishable packages found under '$workspaceDir' (filter: $filter)."
+        }
+
+        $tagList = New-Object System.Collections.Generic.List[string]
+        foreach ($p in $pairs) {
+          $rawTag  = "$($p.Name)-v$($p.Version)"
+          $safeTag = ($rawTag -replace '[^0-9A-Za-z._/-]', '-')
+          if (-not $tagList.Contains($safeTag)) {
+            $tagList.Add($safeTag)
+          }
+        }
+
+        $summaryParts  = @($pairs | ForEach-Object { "$($_.Name) $($_.Version)" })
+
+        # Release tag/name: use the caller-provided overrides when set (so several
+        # workflows building the same commit converge on one GitHub release),
+        # otherwise derive them from the package versions.
+        $releaseName = '${{ inputs.release_name }}'
+        if (-not $releaseName) {
+          $releaseName = "Release: " + ($summaryParts -join ', ')
+        }
+
+        $releaseTag = '${{ inputs.release_tag }}'
+        if (-not $releaseTag) {
+          $releaseTagRaw = "release-" + (($pairs | ForEach-Object { "$($_.Name)-v$($_.Version)" }) -join '__')
+          $releaseTag    = ($releaseTagRaw -replace '[^0-9A-Za-z._/-]', '-')
+          if ($releaseTag.Length -gt 200) {
+            $releaseTag = "release-${{ github.run_number }}-${{ github.sha }}"
+          }
+        }
+
+        Write-Host "🏷️  Release tag : $releaseTag"
+        Write-Host "📝 Release name: $releaseName"
+
+        $body       = @("Packages in this release:") + ($pairs | ForEach-Object { "- $($_.Name) $($_.Version)" })
+        $bodyJoined = $body -join "`n"
+        $tagsJoined = $tagList -join "`n"
+        $jsonOutput = $pairs | ConvertTo-Json -Compress
+        if ($pairs.Count -eq 1) { $jsonOutput = "[$jsonOutput]" }  # keep it an array even for a single package
+
+        "json<<EOF"         >> $env:GITHUB_OUTPUT
+        $jsonOutput         >> $env:GITHUB_OUTPUT
+        "EOF"               >> $env:GITHUB_OUTPUT
+
+        "tags<<EOF"         >> $env:GITHUB_OUTPUT
+        $tagsJoined         >> $env:GITHUB_OUTPUT
+        "EOF"               >> $env:GITHUB_OUTPUT
+
+        "release_tag=$releaseTag"   >> $env:GITHUB_OUTPUT
+        "release_name=$releaseName" >> $env:GITHUB_OUTPUT
+
+        "release_body<<EOF" >> $env:GITHUB_OUTPUT
+        $bodyJoined         >> $env:GITHUB_OUTPUT
+        "EOF"               >> $env:GITHUB_OUTPUT
+
+    - name: Tag commit with package versions
+      if: inputs.create_tags == 'true'
+      shell: pwsh
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+
+        $tags = @('${{ steps.read.outputs.tags }}' -split "`n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+
+        git config user.name  'github-actions[bot]'
+        git config user.email 'github-actions[bot]@users.noreply.github.com'
+
+        Write-Host "🏷️  Tagging commit with $($tags.Count) package tag(s)..."
+        foreach ($tag in $tags) {
+          $exists = git tag -l "$tag"
+          if ($exists) {
+            Write-Host "⏭️  Tag already exists, skipping: $tag"
+            continue
+          }
+          Write-Host "🔖 Creating tag: $tag"
+          git tag -a "$tag" -m "Release $tag"
+          git push origin "$tag"
+        }
+
+        # The combined release tag can be a commit-based value shared with sibling
+        # workflows (e.g. nuget-build) building the same commit. Consult the remote so
+        # a tag already pushed by a concurrent run is detected, and treat a losing
+        # push race as non-fatal.
+        $releaseTag = '${{ steps.read.outputs.release_tag }}'
+        $remoteTag  = git ls-remote --tags origin "refs/tags/$releaseTag"
+        if ([string]::IsNullOrWhiteSpace($remoteTag) -and -not (git tag -l "$releaseTag")) {
+          Write-Host "🚀 Creating release tag: $releaseTag"
+          git tag -a "$releaseTag" -m '${{ steps.read.outputs.release_name }}'
+          git push origin "$releaseTag" 2>&1 | ForEach-Object { Write-Host $_ }
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "⚠️  Push of '$releaseTag' failed (likely created by a concurrent workflow) — continuing."
+          }
+        } else {
+          Write-Host "⏭️  Release tag already exists, skipping: $releaseTag"
+        }
+        Write-Host "✅ Tagging complete."

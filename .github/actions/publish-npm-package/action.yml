@@ -1,0 +1,125 @@
+name: 'Publish npm packages'
+description: 'Discovers every built, publishable (non-private) package under the build output directory, packs each and publishes it to the npm registry using the supplied auth token. Outputs the packed .tgz tarball paths for use in a subsequent GitHub release step.'
+
+inputs:
+  dist_dir:
+    description: 'Directory containing the built package output(s) to publish (e.g. the ng build / ng-packagr dist folder). Every non-private package.json found underneath is packed and published.'
+    required: true
+  npm_token:
+    description: 'npm auth token (automation token) used to authenticate the publish. When empty, the packages are only packed, not published.'
+    required: false
+    default: ''
+  registry:
+    description: 'npm registry URL to publish to.'
+    required: false
+    default: 'https://registry.npmjs.org'
+  access:
+    description: 'npm access level for the published packages (public or restricted). Ignored if a package.json already sets publishConfig.access.'
+    required: false
+    default: 'public'
+  provenance:
+    description: 'When true, publishes with npm provenance (requires id-token: write permission and a supported CI environment).'
+    required: false
+    default: 'false'
+
+outputs:
+  package_files:
+    description: 'Newline-separated list of the packed .tgz tarball path(s).'
+    value: ${{ steps.publish.outputs.package_files }}
+
+runs:
+  using: composite
+  steps:
+    - name: Pack and publish packages
+      id: publish
+      shell: pwsh
+      env:
+        NPM_TOKEN: ${{ inputs.npm_token }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+
+        $distDir  = '${{ inputs.dist_dir }}'
+        $registry = '${{ inputs.registry }}'.TrimEnd('/')
+        $access   = '${{ inputs.access }}'
+        $token    = $env:NPM_TOKEN
+
+        if (-not (Test-Path $distDir)) {
+          throw "❌ Build output directory '$distDir' does not exist. Did the build run?"
+        }
+
+        # Every built package to publish is a package.json under the dist directory
+        # that is not marked private. (node-version skips 'dist' during discovery, so
+        # we enumerate the built output ourselves.)
+        $packageDirs = Get-ChildItem -Path $distDir -Recurse -File -Filter 'package.json' |
+          Where-Object { ((Get-Content $_.FullName -Raw | ConvertFrom-Json).private) -ne $true } |
+          ForEach-Object { $_.DirectoryName } |
+          Sort-Object -Unique
+
+        if (-not $packageDirs) {
+          throw "❌ No publishable (non-private) package.json found under '$distDir'. Did the build produce the dist output?"
+        }
+
+        Write-Host "📦 Discovered $($packageDirs.Count) built package(s) under '$distDir'."
+
+        $tarballs = New-Object System.Collections.Generic.List[string]
+
+        foreach ($dir in $packageDirs) {
+          $pkgName = (Get-Content (Join-Path $dir 'package.json') -Raw | ConvertFrom-Json).name
+
+          Write-Host ""
+          Write-Host "── $pkgName ──"
+          Write-Host "📦 Packing '$dir'..."
+          Push-Location $dir
+          try {
+            # npm pack --json prints the tarball metadata; the file is written to the current directory.
+            $packJson    = npm pack --json | Out-String
+            if ($LASTEXITCODE -ne 0) { throw "❌ 'npm pack' failed for '$pkgName'." }
+            $tarballName = ($packJson | ConvertFrom-Json)[0].filename
+            $tarballPath = (Resolve-Path (Join-Path $dir $tarballName)).Path
+            $tarballs.Add($tarballPath)
+            Write-Host "✅ Packed: $tarballPath"
+
+            if ($token) {
+              # Write an .npmrc scoped to the package directory so the token is only used here.
+              $registryHost = ([System.Uri]$registry).Authority
+              $npmrcPath    = Join-Path $dir '.npmrc'
+              @(
+                "registry=$registry/"
+                "//$registryHost/:_authToken=`${NPM_TOKEN}"
+              ) | Set-Content -Path $npmrcPath -Encoding ascii
+
+              $publishArgs = @('publish', '--access', $access)
+              if ('${{ inputs.provenance }}' -eq 'true') {
+                $publishArgs += '--provenance'
+              }
+
+              Write-Host "🚀 Publishing to $registry (access=$access)..."
+              try {
+                npm @publishArgs
+                $exit = $LASTEXITCODE
+              }
+              finally {
+                Remove-Item $npmrcPath -Force -ErrorAction SilentlyContinue
+              }
+              if ($exit -ne 0) {
+                throw "❌ 'npm publish' failed for '$pkgName' with exit code $exit."
+              }
+
+              $pkg = Get-Content (Join-Path $dir 'package.json') -Raw | ConvertFrom-Json
+              Write-Host "📋 Published: $($pkg.name) $($pkg.version) → https://www.npmjs.com/package/$($pkg.name)/v/$($pkg.version)"
+            } else {
+              Write-Host "⏭️  No npm token supplied — packed only, not published."
+            }
+          }
+          finally {
+            Pop-Location
+          }
+        }
+
+        $joined = $tarballs -join "`n"
+        "package_files<<EOF" >> $env:GITHUB_OUTPUT
+        $joined              >> $env:GITHUB_OUTPUT
+        "EOF"                >> $env:GITHUB_OUTPUT
+
+        Write-Host ""
+        Write-Host "✅ Processed $($tarballs.Count) package(s)."

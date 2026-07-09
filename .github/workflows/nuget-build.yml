@@ -62,6 +62,16 @@ on:
         required: false
         default: 'main'
         type: string
+      release_tag:
+        description: 'Combined GitHub release tag. Defaults to a commit-based value so the NuGet and npm build workflows share one release when both run for the same commit. Override to change the scheme.'
+        required: false
+        default: ''
+        type: string
+      release_name:
+        description: 'Combined GitHub release name. Defaults to a commit-based value shared with the npm build workflow.'
+        required: false
+        default: ''
+        type: string
       encrypted_api_key:
         description: 'AES-256-GCM encrypted NuGet API key (Base64) produced by the encrypt-value action in the calling workflow.'
         required: false
@@ -114,6 +124,20 @@ jobs:
           base: ${{ inputs.base }}
           filter: ${{ inputs.filter }}
 
+      - name: Resolve shared release identity
+        id: release-meta
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # A commit-based tag/name so the NuGet and npm build workflows converge on
+          # ONE GitHub release when both run for the same commit.
+          $shortSha = '${{ github.sha }}'.Substring(0, 7)
+          $tag  = '${{ inputs.release_tag }}';  if (-not $tag)  { $tag  = "release-$shortSha" }
+          $name = '${{ inputs.release_name }}'; if (-not $name) { $name = "Release $shortSha" }
+          "tag=$tag"   >> $env:GITHUB_OUTPUT
+          "name=$name" >> $env:GITHUB_OUTPUT
+
       - name: Read version metadata
         id: read-versions
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
@@ -122,6 +146,8 @@ jobs:
           input: ${{ inputs.solution_file }}
           filter: ${{ inputs.filter }}
           create_tags: 'true'
+          release_tag: ${{ steps.release-meta.outputs.tag }}
+          release_name: ${{ steps.release-meta.outputs.name }}
 
       - name: Decrypt NuGet API key
         id: decrypt
@@ -145,4 +171,7 @@ jobs:
           tag_name: ${{ steps.read-versions.outputs.release_tag }}
           name: ${{ steps.read-versions.outputs.release_name }}
           body: ${{ steps.read-versions.outputs.release_body }}
+          # Append (don't overwrite) so a sibling workflow (e.g. npm-build) building
+          # the same commit can add its own packages to the same shared release.
+          append_body: true
           files: ${{ steps.publish.outputs.package_files }}
