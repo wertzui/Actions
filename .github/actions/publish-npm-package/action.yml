@@ -72,13 +72,22 @@ runs:
             # and exchanges it for a short-lived credential — no token or .npmrc needed.
             # Provenance is also generated automatically by npm on GitHub Actions.
             Write-Host "🚀 Publishing to $registry via trusted publishing (OIDC)..."
-            npm publish --access $access
-            if ($LASTEXITCODE -ne 0) {
-              throw "❌ 'npm publish' failed for '$pkgName' with exit code $LASTEXITCODE."
-            }
+            $publishOutput   = npm publish --access $access 2>&1 | Out-String
+            $publishExitCode = $LASTEXITCODE
+            Write-Host $publishOutput
 
-            $pkg = Get-Content (Join-Path $dir 'package.json') -Raw | ConvertFrom-Json
-            Write-Host "📋 Published: $($pkg.name) $($pkg.version) → https://www.npmjs.com/package/$($pkg.name)/v/$($pkg.version)"
+            if ($publishExitCode -ne 0) {
+              if ($publishOutput -match 'npm error You cannot publish over the previously published versions') {
+                Write-Host "⚠️  '$pkgName' was already published at this version - treating as success."
+              }
+              else {
+                throw "❌ 'npm publish' failed for '$pkgName' with exit code $publishExitCode."
+              }
+            }
+            else {
+              $pkg = Get-Content (Join-Path $dir 'package.json') -Raw | ConvertFrom-Json
+              Write-Host "📋 Published: $($pkg.name) $($pkg.version) → https://www.npmjs.com/package/$($pkg.name)/v/$($pkg.version)"
+            }
           }
           finally {
             Pop-Location
