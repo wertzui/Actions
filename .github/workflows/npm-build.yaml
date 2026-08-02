@@ -73,7 +73,7 @@ on:
       test_command:
         description: 'npm script (via "npm run") used to run tests. Leave empty to skip testing.'
         required: false
-        default: ''
+        default: 'test'
         type: string
       test_args:
         description: 'Extra arguments passed to the test command (after "--"). Defaults to a single (non-watch) Vitest run in headless Chrome.'
