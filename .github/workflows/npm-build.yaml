@@ -161,37 +161,6 @@ jobs:
         working-directory: ${{ steps.workspace.outputs.dir }}
         run: npm ci
 
-      - name: Install project dependencies
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $workspaceDir = '${{ steps.workspace.outputs.dir }}'
-
-          # Some Angular library projects have their own package.json and node_modules
-          # (separate from the workspace root). Find every package.json that is not the
-          # workspace root, not inside node_modules or dist, and run npm ci there.
-          $projects = Get-ChildItem -Path $workspaceDir -Recurse -File -Filter 'package.json' |
-            Where-Object { $_.FullName -ne (Join-Path $workspaceDir 'package.json') } |
-            Where-Object { $_.FullName -notmatch [regex]::Escape([IO.Path]::DirectorySeparatorChar + 'node_modules' + [IO.Path]::DirectorySeparatorChar) } |
-            Where-Object { $_.FullName -notmatch [regex]::Escape([IO.Path]::DirectorySeparatorChar + 'dist' + [IO.Path]::DirectorySeparatorChar) } |
-            ForEach-Object { $_.DirectoryName } |
-            Sort-Object -Unique
-
-          if (-not $projects) {
-            Write-Host "ℹ️  No sub-project package.json files found — skipping."
-            exit 0
-          }
-
-          foreach ($dir in $projects) {
-            Write-Host "📦 Installing dependencies in '$dir'..."
-            Push-Location $dir
-            try {
-              npm ci
-              if ($LASTEXITCODE -ne 0) { throw "❌ 'npm ci' failed in '$dir'." }
-            }
-            finally { Pop-Location }
-          }
-
       - name: Install node-version
         uses: wertzui/Actions/.github/actions/install-node-version@main
         with:
