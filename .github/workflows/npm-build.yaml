@@ -76,9 +76,9 @@ on:
         default: 'test'
         type: string
       test_args:
-        description: 'Extra arguments passed to the test command (after "--"). Defaults to a single (non-watch) Vitest run in headless Chrome.'
+        description: 'Extra arguments passed to the test command (after "--"). Defaults to a single (non-watch) headless run via ng test.'
         required: false
-        default: '--browsers=chromeheadless --watch=false'
+        default: '--no-watch --headless'
         type: string
       tool_version:
         description: 'Version of node-version-reader to install from npm (provides the node-version CLI used for version checks). Leave empty for the latest release.'
@@ -182,8 +182,8 @@ jobs:
         shell: pwsh
         working-directory: ${{ steps.workspace.outputs.dir }}
         env:
-          # Vitest browser mode (via @vitest/browser-webdriverio) launches Chrome;
-          # expose the Chrome installed above so it is discovered on CI.
+          # If Vitest browser mode is configured in vitest.config.ts, expose the
+          # Chrome binary installed above so it is discovered on CI.
           CHROME_BIN: ${{ steps.setup-chrome.outputs.chrome-path }}
         run: |
           $extraArgs = '${{ inputs.test_args }}'
