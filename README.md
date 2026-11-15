@@ -35,7 +35,7 @@ jobs:
     uses: wertzui/Actions/.github/workflows/nuget-build.yml@main
     with:
       solution_file: MySolution.slnx   # required — path to your .sln or .slnx
-      # dotnet_version: '10.0.x'       # optional — default: '10.0.x'
+      # dotnet_version: '11.0.x'       # optional — default: '11.0.x'
       # filter: 'GeneratePackageOnBuild=true'  # optional — selects which projects to publish
       # base: 'main'                   # optional — base ref for version-bump check
     secrets:
@@ -55,7 +55,7 @@ permissions:
 | Input | Required | Default | Description |
 | ----- | -------- | ------- | ----------- |
 | `solution_file` | ✅ | — | Path to the `.sln` or `.slnx` solution file |
-| `dotnet_version` | ❌ | `10.0.x` | .NET SDK version to set up |
+| `dotnet_version` | ❌ | `11.0.x` | .NET SDK version to set up |
 | `filter` | ❌ | `GeneratePackageOnBuild=true` | `dotnet-version` filter to select packaged projects |
 | `tool_version` | ❌ | *(latest)* | Version of `DotnetVersionReader` to install; leave empty for latest |
 | `base` | ❌ | `main` | Git ref to compare versions against for the version-bump check |

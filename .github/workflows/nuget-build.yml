@@ -45,7 +45,7 @@ on:
       dotnet_version:
         description: '.NET SDK version to set up.'
         required: false
-        default: '10.0.x'
+        default: '11.0.x'
         type: string
       filter:
         description: 'dotnet-version filter expression to select packaged projects (e.g. "GeneratePackageOnBuild=true").'
